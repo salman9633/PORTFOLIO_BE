@@ -34,6 +34,7 @@ serviceAccount*.json
 # Local MongoDB data and exports may contain IPs, emails and chat history
 /data/db/
 /dump/
+/backups/
 /exports/
 *.bson
 *.bson.gz
