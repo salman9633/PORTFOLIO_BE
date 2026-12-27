@@ -1,0 +1,56 @@
+# Dependencies, build output and test artifacts
+node_modules/
+dist/
+coverage/
+.nyc_output/
+*.tsbuildinfo
+
+# Local environment and deployment configuration
+.env*
+!/.env.example
+.npmrc
+.netrc
+.aws/
+.ssh/
+.vercel/
+.netlify/
+
+# Private keys, signing material and service credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_ed25519
+secrets/
+secrets.json
+credentials.json
+service-account*.json
+serviceAccount*.json
+*-firebase-adminsdk-*.json
+
+# Local MongoDB data and exports may contain IPs, emails and chat history
+/data/db/
+/dump/
+/backups/
+/exports/
+*.bson
+*.bson.gz
+*.archive
+*.archive.gz
+
+# Runtime logs and diagnostic dumps
+*.log
+logs/
+*.log.*
+*.pid
+*.heapsnapshot
+report.*.json
+
+# Local editor and operating system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

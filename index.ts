@@ -1,0 +1,50 @@
+import express from "express";
+import helmet from "helmet";
+import cors from "cors";
+import cookieParser from "cookie-parser";
+import { configEnv } from "./src/config/env.ts";
+import { connectDatabase } from "./src/config/database.ts";
+import {
+  checkOrigin,
+  requireAdmin,
+  visitorCookie,
+} from "./src/middleware/security.ts";
+import { apiLimit } from "./src/middleware/rateLimits.ts";
+import { auditCapture } from "./src/middleware/auditCapture.middleware.ts";
+import { errors } from "./src/middleware/errorHandler.ts";
+import { ApiError } from "./src/utils/apiError.ts";
+import { indexResume } from "./src/services/resume.service.ts";
+import routes from "./src/routes/index.ts";
+
+const { PORT, HOST, FRONTEND_ORIGINS, COOKIE_SECRET } = configEnv;
+
+export const app = express();
+// Only known reverse proxies can supply a forwarded client address.
+if (configEnv.TRUSTED_PROXIES.length)
+  app.set("trust proxy", configEnv.TRUSTED_PROXIES);
+app.use(
+  helmet(),
+  checkOrigin,
+  cors({ origin: FRONTEND_ORIGINS, credentials: true }),
+  express.json({ limit: "8kb" }),
+  cookieParser(COOKIE_SECRET),
+);
+app.use("/api", visitorCookie);
+app.use(apiLimit);
+app.use(["/api", "/admin"], auditCapture);
+app.use("/admin", requireAdmin);
+app.use(routes);
+app.use((_, __, next) =>
+  next(new ApiError(404, "NOT_FOUND", "The requested endpoint was not found.")),
+);
+app.use(errors);
+await connectDatabase();
+const refresh = () =>
+  indexResume().catch((err) =>
+    console.error("Resume indexing failed", err.message),
+  );
+await refresh();
+setInterval(refresh, 300000).unref();
+export const server = app.listen(PORT, HOST, () =>
+  console.log("Portfolio API listening on http://" + HOST + ":" + PORT),
+);
