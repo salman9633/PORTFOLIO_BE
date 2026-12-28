@@ -26,8 +26,12 @@ const settings = z
     ADMIN_API_KEY: z.string().min(32),
     FRONTEND_ORIGINS: z
       .string()
-      .default("http://localhost:3000")
-      .transform((s) => s.split(",").map((v) => v.trim())),
+      .default(
+        process.env.NODE_ENV === "production"
+          ? "https://salmanfarisdev.vercel.app"
+          : "http://localhost:3000",
+      )
+      .transform((s) => s.split(",").map((v) => v.trim().replace(/\/+$/, ""))),
     RESUME_PATH: z.string().default("assets/resume/Salman-Faris-Resume.pdf"),
     LOCAL_CHAT: z
       .enum(["true", "false"])

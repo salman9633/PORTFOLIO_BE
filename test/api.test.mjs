@@ -14,7 +14,7 @@ Object.assign(process.env, {
   GEMINI_API_KEY: "",
   OPENAI_API_KEY: "",
   ANTHROPIC_API_KEY: "",
-  FRONTEND_ORIGINS: "http://localhost:3000",
+  FRONTEND_ORIGINS: "http://localhost:3000, https://salmanfarisdev.vercel.app/",
   NODE_ENV: "test",
   DAILY_REQUESTS: "10",
   DAILY_TOKENS: "200000",
@@ -88,6 +88,25 @@ test("portfolio flow", async (t) => {
       body: JSON.stringify(body),
     });
   assert.equal((await request("/health")).status, 200);
+  await t.test("CORS allows credentialed portfolio requests only from approved origins", async () => {
+    const origin = "https://salmanfarisdev.vercel.app";
+    const preflight = await fetch("http://127.0.0.1:18800/api/visit", {
+      method: "OPTIONS",
+      headers: {
+        origin,
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "content-type",
+      },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get("access-control-allow-origin"), origin);
+    assert.equal(preflight.headers.get("access-control-allow-credentials"), "true");
+    const denied = await request("/health", undefined, {
+      origin: "https://unrelated.vercel.app",
+    });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.headers.get("access-control-allow-origin"), null);
+  });
   await t.test(
     "GitHub feed combines public data and shares one refresh",
     async () => {
