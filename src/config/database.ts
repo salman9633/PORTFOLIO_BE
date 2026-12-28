@@ -11,6 +11,7 @@ export async function pingDatabase() {
 }
 
 export async function connectDatabase() {
-  await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
+  // Allow the driver its default 30 seconds to discover the Atlas primary.
+  await mongoose.connect(MONGODB_URI);
   await Promise.all(Object.values(models).map((model) => model.init()));
 }

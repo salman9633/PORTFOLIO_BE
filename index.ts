@@ -38,7 +38,16 @@ app.use((_, __, next) =>
   next(new ApiError(404, "NOT_FOUND", "The requested endpoint was not found.")),
 );
 app.use(errors);
-await connectDatabase();
+try {
+  await connectDatabase();
+} catch (error) {
+  if (!(error instanceof Error && error.name === "MongooseServerSelectionError"))
+    throw error;
+  console.error(
+    "MongoDB server selection timed out. Check cluster availability, network access and the Atlas IP access list.",
+  );
+  process.exit(1);
+}
 const refresh = () =>
   indexResume().catch((err) =>
     console.error("Resume indexing failed", err.message),
