@@ -11,7 +11,7 @@ const settings = z
       .regex(/^[a-zA-Z0-9-]{1,39}$/)
       .default("salman9633"),
     PORT: z.coerce.number().int().min(1).max(65535).default(8800),
-    HOST: z.string().default("127.0.0.1"),
+    HOST: z.string().default(process.env.RENDER === "true" ? "0.0.0.0" : "127.0.0.1"),
     TRUSTED_PROXIES: z
       .string()
       .default("")
