@@ -11,7 +11,11 @@ const settings = z
       .regex(/^[a-zA-Z0-9-]{1,39}$/)
       .default("salman9633"),
     PORT: z.coerce.number().int().min(1).max(65535).default(8800),
-    HOST: z.string().default(process.env.RENDER === "true" ? "0.0.0.0" : "127.0.0.1"),
+    // Render must accept external traffic even if HOST was copied from local .env.
+    HOST: z
+      .string()
+      .default("127.0.0.1")
+      .transform((host) => (process.env.RENDER === "true" ? "0.0.0.0" : host)),
     TRUSTED_PROXIES: z
       .string()
       .default("")
