@@ -18,9 +18,13 @@ Controllers forward failures to the shared error middleware. Before streaming st
 
 After the first chat delta, the status is already committed. A failed stream ends with an SSE `error` event carrying the same JSON shape. Only a successful stream ends with `[DONE]`. Treat a connection closing without either marker as an interrupted reply.
 
-## GitHub activity
+## Personal and company activity
 
-The portfolio calls `GET /api/github/activity` once when the page loads. Set `GITHUB_USERNAME` to change the public account. No token is required. The backend caches a complete result for 15 minutes per running process and retries failed refreshes after one minute.
+`GET /api/github/activity` returns personal (GitHub) and company (GitLab) objects. The original GitHub metrics remain at the top level for the existing frontend. A provider can be null during an outage. The backend restores separate MongoDB snapshots at startup and serves them from memory. Background refreshes run every 15 minutes while the process is awake, with a one-minute retry interval for incomplete results. Old data is marked stale and expires after seven days. With no cached data, the API waits up to 250 ms for initial results, then returns HTTP 202 with refreshing=true and Retry-After: 3 while warming. Retry when refreshing is true, including when only one provider has loaded.
+
+Set GITHUB_USERNAME and GITLAB_USERNAME to select the public profiles. GITHUB_TOKEN is optional and authenticates GitHub REST calls for public profile, repository and commit statistics. The languages object counts non-fork repositories by primary language. The GitLab avatar and rolling contribution calendar are public. The calendar includes non-commit activity.
+
+GITLAB_TOKEN enables public aggregate counts for all projects the account belongs to, authored merge requests (including how many were merged) and authored issues. These totals include accessible private work and are account-wide. Only enable them with permission to publish the totals. Use a read-only GitLab.com PAT with read_api and read_user for the matching account. Missing authenticated metrics are null. Keep both tokens in backend environment variables only, including on Render.
 
 The latest public commit returned by GitHub commit search determines both `lastCommit` and `activeRepo`. The frontend formats the timestamp as relative time. The service counts public repositories owned by the account and sums their stars. It ranks primary languages by repository count, excluding forks. The contribution count comes from GitHub's public calendar for the last year. A calendar markup change may make that value unavailable.
 

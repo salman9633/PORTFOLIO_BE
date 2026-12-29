@@ -11,28 +11,35 @@ import {
   ProviderUsage,
 } from "../../models/index.ts";
 import { resume } from "../../services/resume.service.ts";
-import { getGithubActivity } from "../../services/github.service.ts";
+import { getActivity } from "../../services/activity.service.ts";
 
 const { COOKIE_SECRET } = configEnv;
 
-/** Serve the public portfolio feed without making visitors authenticate with GitHub. */
+/** Return independent personal and company feeds while retaining legacy GitHub fields. */
 export const githubActivity: RequestHandler = async (_, res, next) => {
   try {
-    const activity = await getGithubActivity();
-    if (!activity)
+    const { personal, company, refreshing } = await getActivity();
+    if (!personal && !company && refreshing) {
+      res
+        .set("Retry-After", "3")
+        .status(202)
+        .json({ personal, company, refreshing });
+      return;
+    }
+    if (!personal && !company)
       throw new ApiError(
         503,
-        "GITHUB_UNAVAILABLE",
-        "GitHub activity is temporarily unavailable. Try again in a minute.",
+        "ACTIVITY_UNAVAILABLE",
+        "Developer activity is temporarily unavailable. Try again in a minute.",
         60,
       );
-    res.json(activity);
+    res.json({ ...personal, personal, company, refreshing });
   } catch (error) {
     next(
       controllerError(
         error,
-        "GITHUB_FAILED",
-        "Could not load GitHub activity. Try again later.",
+        "ACTIVITY_FAILED",
+        "Could not load Developer activity. Try again later.",
       ),
     );
   }

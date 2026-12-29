@@ -14,6 +14,7 @@ import { auditCapture } from "./src/middleware/auditCapture.middleware.ts";
 import { errors } from "./src/middleware/errorHandler.ts";
 import { ApiError } from "./src/utils/apiError.ts";
 import { indexResume } from "./src/services/resume.service.ts";
+import { warmActivity } from "./src/services/activity.service.ts";
 import routes from "./src/routes/index.ts";
 
 const { PORT, HOST, FRONTEND_ORIGINS, COOKIE_SECRET } = configEnv;
@@ -41,12 +42,18 @@ app.use(errors);
 try {
   await connectDatabase();
 } catch (error) {
-  if (!(error instanceof Error && error.name === "MongooseServerSelectionError"))
+  if (!(
+    error instanceof Error && error.name === "MongooseServerSelectionError"
+  ))
     throw error;
   console.error(
     "MongoDB server selection timed out. Check cluster availability, network access and the Atlas IP access list.",
   );
   process.exit(1);
+}
+if (configEnv.NODE_ENV !== "test") {
+  void warmActivity();
+  setInterval(() => void warmActivity(), 60000).unref();
 }
 const refresh = () =>
   indexResume().catch((err) =>

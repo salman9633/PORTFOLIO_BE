@@ -11,3 +11,4 @@ export { ProviderUsage } from "./providerUsage.model.ts";
 export { Answer } from "./answer.model.ts";
 export { ResumeFact } from "./resumeFact.model.ts";
 export { ResumeContext } from "./resumeContext.model.ts";
+export { ActivitySnapshot } from "./activitySnapshot.model.ts";

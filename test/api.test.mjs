@@ -16,6 +16,10 @@ Object.assign(process.env, {
   ANTHROPIC_API_KEY: "",
   FRONTEND_ORIGINS: "http://localhost:3000, https://salmanfarisdev.vercel.app/",
   NODE_ENV: "test",
+  GITHUB_USERNAME: "salman9633",
+  GITLAB_USERNAME: "salmanfaris9633",
+  GITHUB_TOKEN: "github-test",
+  GITLAB_TOKEN: "gitlab-test",
   DAILY_REQUESTS: "10",
   DAILY_TOKENS: "200000",
 });
@@ -88,33 +92,84 @@ test("portfolio flow", async (t) => {
       body: JSON.stringify(body),
     });
   assert.equal((await request("/health")).status, 200);
-  await t.test("CORS allows credentialed portfolio requests only from approved origins", async () => {
-    const origin = "https://salmanfarisdev.vercel.app";
-    const preflight = await fetch("http://127.0.0.1:18800/api/visit", {
-      method: "OPTIONS",
-      headers: {
-        origin,
-        "access-control-request-method": "POST",
-        "access-control-request-headers": "content-type",
-      },
-    });
-    assert.equal(preflight.status, 204);
-    assert.equal(preflight.headers.get("access-control-allow-origin"), origin);
-    assert.equal(preflight.headers.get("access-control-allow-credentials"), "true");
-    const denied = await request("/health", undefined, {
-      origin: "https://unrelated.vercel.app",
-    });
-    assert.equal(denied.status, 403);
-    assert.equal(denied.headers.get("access-control-allow-origin"), null);
-  });
   await t.test(
-    "GitHub feed combines public data and shares one refresh",
+    "CORS allows credentialed portfolio requests only from approved origins",
+    async () => {
+      const origin = "https://salmanfarisdev.vercel.app";
+      const preflight = await fetch("http://127.0.0.1:18800/api/visit", {
+        method: "OPTIONS",
+        headers: {
+          origin,
+          "access-control-request-method": "POST",
+          "access-control-request-headers": "content-type",
+        },
+      });
+      assert.equal(preflight.status, 204);
+      assert.equal(
+        preflight.headers.get("access-control-allow-origin"),
+        origin,
+      );
+      assert.equal(
+        preflight.headers.get("access-control-allow-credentials"),
+        "true",
+      );
+      const denied = await request("/health", undefined, {
+        origin: "https://unrelated.vercel.app",
+      });
+      assert.equal(denied.status, 403);
+      assert.equal(denied.headers.get("access-control-allow-origin"), null);
+    },
+  );
+  await t.test(
+    "Activity serves a bounded cold response, shares refreshes and restores snapshots",
     async () => {
       const realFetch = global.fetch;
       let calls = 0;
+      const gate = Promise.withResolvers();
       const year = new Date().getUTCFullYear();
       global.fetch = async (url, options) => {
         if (url.startsWith("http://127.0.0.1")) return realFetch(url, options);
+        await gate.promise;
+        const headers = new Headers(options.headers);
+        assert.equal(
+          headers.get("authorization"),
+          url.startsWith("https://api.github.com/")
+            ? "Bearer github-test"
+            : null,
+        );
+        const authenticated =
+          url.startsWith("https://gitlab.com/api/v4/") &&
+          !url.includes("/users?");
+        assert.equal(
+          headers.get("private-token"),
+          authenticated ? "gitlab-test" : null,
+        );
+        if (url.startsWith("https://gitlab.com/")) {
+          assert.equal(options.redirect, "error");
+          const profile = {
+            username: "salmanfaris9633",
+            avatar_url: "https://gitlab.com/avatar.png",
+            email: "private-detail",
+          };
+          if (url.includes("/calendar.json"))
+            return Response.json({
+              [year + "-01-01"]: 5,
+              [year - 1 + "-12-31"]: 3,
+            });
+          if (url.includes("/users?")) return Response.json([profile]);
+          if (url.endsWith("/user")) return Response.json(profile);
+          if (url.includes("/projects?"))
+            return Response.json(
+              [1, 2, 3].map((id) => ({ id, name: "private-detail" })),
+            );
+          if (url.endsWith("/languages"))
+            return Response.json(
+              url.includes("/3/") ? { Go: 100 } : { Go: 40, TypeScript: 60 },
+            );
+          return Response.json([], {
+            headers: { "x-total": url.includes("merged") ? "2" : "5" },
+          });
+        }
         calls++;
         if (url.includes("/repos?"))
           return Response.json([
@@ -123,6 +178,7 @@ test("portfolio flow", async (t) => {
               private: false,
               language: "TypeScript",
               fork: false,
+              forks_count: 2,
               stargazers_count: 4,
             },
             {
@@ -130,6 +186,7 @@ test("portfolio flow", async (t) => {
               private: false,
               language: "Go",
               fork: true,
+              forks_count: 2,
               stargazers_count: 1,
             },
             {
@@ -137,6 +194,7 @@ test("portfolio flow", async (t) => {
               private: true,
               language: "Go",
               fork: false,
+              forks_count: 2,
               stargazers_count: 30,
             },
           ]);
@@ -150,7 +208,12 @@ test("portfolio flow", async (t) => {
             ],
           });
         if (url.includes("api.github.com/users/"))
-          return Response.json({ created_at: year - 2 + "-08-04T00:00:00Z" });
+          return Response.json({
+            avatar_url: "https://avatars.githubusercontent.com/u/1",
+            followers: 4,
+            following: 7,
+            created_at: year - 2 + "-08-04T00:00:00Z",
+          });
         const from = new URL(url).searchParams.get("from");
         if (from) {
           const requested = Number(from.slice(0, 4));
@@ -166,14 +229,48 @@ test("portfolio flow", async (t) => {
                 : "1 contribution";
           return new Response("<h2>" + label + " in " + requested + "</h2>");
         }
-        return new Response("<h2>90 contributions\n in the last year</h2>");
+        return new Response(
+          '<h2>90 contributions\n in the last year</h2><td data-date="2026-01-01" id="day"></td><tool-tip for="day">90 contributions on January 1st.</tool-tip>',
+        );
       };
       try {
         const get = async () => (await request("/api/github/activity")).json();
+        const { warmActivity, activityCache } =
+          await import("../dist/src/services/activity.service.js");
+        const coldStart = performance.now();
+        const cold = await request("/api/github/activity");
+        console.log(
+          "Local cold activity HTTP response (ms)",
+          Math.round(performance.now() - coldStart),
+        );
+        assert.equal(cold.status, 202);
+        assert.equal(cold.headers.get("retry-after"), "3");
+        assert.equal((await cold.json()).refreshing, true);
+        gate.resolve();
+        await Promise.all([warmActivity(), warmActivity()]);
         const [feed, second] = await Promise.all([get(), get()]);
         assert.deepEqual(feed, second);
+        assert.equal(feed.refreshing, false);
         assert.deepEqual(feed, await get());
         assert.equal(calls, 7);
+        assert.equal(feed.personal.followers, 4);
+        assert.equal(feed.personal.forksEarned, 4);
+        assert.deepEqual(feed.personal.languages, { TypeScript: 1 });
+        assert.equal(feed.company.mergeRequestsCreated, 5);
+        assert.equal(feed.company.mergeRequestsMerged, 2);
+        assert.equal(feed.company.memberProjects, 3);
+        assert.equal(feed.company.topLanguage, "TypeScript");
+        assert.equal(feed.company.issuesCreated, 5);
+        assert.equal(feed.personal.calendar["2026-01-01"], 90);
+        assert.equal(feed.company.calendar[year + "-01-01"], 5);
+        assert.equal(feed.company.activeDays, 2);
+        assert.equal(feed.company.contributions, 8);
+        assert.equal(feed.company.currentYearContributions, 5);
+        assert.equal(feed.company.partial, false);
+        assert.doesNotMatch(
+          JSON.stringify(feed),
+          /private-detail|github-test|gitlab-test/,
+        );
         assert.equal(feed.publicRepositories, 2);
         assert.equal(feed.starsEarned, 5);
         assert.equal(feed.contributions, 90);
@@ -182,8 +279,83 @@ test("portfolio flow", async (t) => {
         assert.equal(feed.activeRepo, "owner/demo");
         assert.equal(feed.lastCommit, "2026-01-02T03:04:05Z");
         assert.equal(feed.topLanguage, "TypeScript");
+        const { ActivitySnapshot } =
+          await import("../dist/src/models/index.js");
+        const rows = await ActivitySnapshot.find().lean();
+        assert.equal(rows.length, 2);
+        assert.doesNotMatch(
+          JSON.stringify(rows),
+          /github-test|gitlab-test|private-detail/,
+        );
+        const old = new Date(Date.now() - 3600000);
+        await ActivitySnapshot.updateOne(
+          { _id: /^github:/ },
+          {
+            $set: {
+              fetchedAt: old,
+              payload: JSON.stringify({
+                ...feed.personal,
+                fetchedAt: old.toISOString(),
+              }),
+            },
+          },
+        );
+        const started = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        let loads = 0;
+        const restarted = activityCache(
+          "github",
+          "salman9633",
+          "github-test",
+          async () => {
+            loads++;
+            started.resolve();
+            return release.promise;
+          },
+        );
+        const tasks = [restarted.warm(), restarted.warm()];
+        await started.promise;
+        assert.equal(restarted.current().stale, true);
+        assert.equal(restarted.current().totalContributions, 1248);
+        release.resolve(null);
+        await Promise.all(tasks);
+        assert.equal(loads, 1);
+        assert.equal(restarted.current().totalContributions, 1248);
+        const before = performance.now();
+        await get();
+        console.log(
+          "Local cached activity HTTP response (ms)",
+          Math.round(performance.now() - before),
+        );
       } finally {
         global.fetch = realFetch;
+      }
+    },
+  );
+  await t.test(
+    "Wrong GitLab account cannot expose authenticated statistics",
+    async () => {
+      const { getGitlabActivity } =
+        await import("../dist/src/services/gitlab.service.js?wrongUser");
+      const original = global.fetch;
+      const calls = [];
+      try {
+        global.fetch = async (url) => {
+          calls.push(url);
+          if (url.endsWith("/user"))
+            return Response.json({ username: "other" });
+          if (url.endsWith("calendar.json"))
+            return Response.json({ "2026-01-01": 3 });
+          return new Response(null, { status: 429 });
+        };
+        const result = await getGitlabActivity();
+        assert.equal(calls.length, 3);
+        assert.equal(result.memberProjects, null);
+        assert.equal(result.topLanguage, null);
+        assert.equal(result.contributions, 3);
+        assert.equal(result.partial, true);
+      } finally {
+        global.fetch = original;
       }
     },
   );
@@ -197,7 +369,12 @@ test("portfolio flow", async (t) => {
       try {
         global.fetch = async (url) => {
           if (url.includes("api.github.com/users/"))
-            return Response.json({ created_at: year - 1 + "-01-01T00:00:00Z" });
+            return Response.json({
+              avatar_url: "https://avatars.githubusercontent.com/u/1",
+              followers: 4,
+              following: 7,
+              created_at: year - 1 + "-01-01T00:00:00Z",
+            });
           if (url.includes("from=" + year))
             return new Response("No contributions in " + year);
           return new Response("12 contributions in the last year");

@@ -6,6 +6,7 @@ const username = configEnv.GITHUB_USERNAME;
 const api = "https://api.github.com";
 const repoSchema = z.object({
   name: z.string(),
+  forks_count: z.number(),
   fork: z.boolean(),
   language: z.string().nullable(),
   stargazers_count: z.number(),
@@ -18,11 +19,18 @@ const commitSchema = z.object({
   repository: z.object({ full_name: z.string(), private: z.literal(false) }),
 });
 
-/** Fetch only public GitHub data. Limit the entire refresh to one timeout window. */
+/** Fetch only public GitHub data. Keep the token on GitHub API requests only. */
 async function read(url: string, signal: AbortSignal) {
+  const headers: Record<string, string> = {
+    "User-Agent": "portfolio-activity",
+    "Accept-Language": "en-US",
+  };
+  if (configEnv.GITHUB_TOKEN && new URL(url).origin === api)
+    headers.Authorization = "Bearer " + configEnv.GITHUB_TOKEN;
   const response = await fetch(url, {
     signal,
-    headers: { "User-Agent": "portfolio-activity", "Accept-Language": "en-US" },
+    headers,
+    redirect: "error",
   });
   if (!response.ok) throw Error("GitHub returned " + response.status);
   return response;
@@ -32,6 +40,7 @@ async function read(url: string, signal: AbortSignal) {
 async function repositories(signal: AbortSignal) {
   const languages = new Map<string, number>();
   let publicRepositories = 0,
+    forksEarned = 0,
     starsEarned = 0;
   for (let page = 1; ; page++) {
     const response = await read(
@@ -46,6 +55,7 @@ async function repositories(signal: AbortSignal) {
     for (const repo of rows) {
       if (repo.private) continue;
       publicRepositories++;
+      forksEarned += repo.forks_count;
       starsEarned += repo.stargazers_count;
       if (repo.language && !repo.fork)
         languages.set(repo.language, (languages.get(repo.language) ?? 0) + 1);
@@ -56,7 +66,13 @@ async function repositories(signal: AbortSignal) {
     [...languages].sort(
       ([a, x], [b, y]) => y - x || a.localeCompare(b),
     )[0]?.[0] ?? null;
-  return { publicRepositories, starsEarned, topLanguage };
+  return {
+    publicRepositories,
+    starsEarned,
+    topLanguage,
+    forksEarned,
+    languages: Object.fromEntries(languages),
+  };
 }
 
 /** Use the same public commit for the timestamp and active repository, even if it belongs to another owner. */
@@ -77,7 +93,11 @@ async function latestCommit(signal: AbortSignal) {
 }
 
 /** Only accept the requested calendar heading. GitHub can fall back to a rolling year. */
-async function contributions(signal: AbortSignal, year?: number) {
+async function contributions(
+  signal: AbortSignal,
+  year?: number,
+  onCalendar?: (html: string, total: number) => void,
+) {
   const range = year ? `?from=${year}-01-01&to=${year}-12-31` : "";
   const html = await (
     await read(
@@ -93,26 +113,58 @@ async function contributions(signal: AbortSignal, year?: number) {
     match[2].toLowerCase() !== (year ? String(year) : "the last year")
   )
     throw Error("Contribution total unavailable");
-  return match[1].toLowerCase() === "no"
-    ? 0
-    : Number(match[1].replaceAll(",", ""));
+  const total =
+    match[1].toLowerCase() === "no" ? 0 : Number(match[1].replaceAll(",", ""));
+  onCalendar?.(html, total);
+  return total;
 }
 
-let joined: number | undefined;
+/** Join dated cells to their accessible labels. Reject counts inconsistent with the heading. */
+function calendarDays(html: string, total: number) {
+  const dates = new Map<string, string>();
+  for (const [cell] of html.matchAll(/<td\b[^>]*>/gi)) {
+    const date = cell.match(/data-date="(\d{4}-\d{2}-\d{2})"/)?.[1];
+    const id = cell.match(/\bid="([^"]+)"/)?.[1];
+    if (date && id) dates.set(id, date);
+  }
+  const days: Record<string, number> = {};
+  for (const [, id, label] of html.matchAll(
+    /<tool-tip[^>]*\bfor="([^"]+)"[^>]*>\s*([\d,]+|No) contributions? on /gi,
+  )) {
+    const date = dates.get(id);
+    if (date)
+      days[date] =
+        label.toLowerCase() === "no" ? 0 : Number(label.replaceAll(",", ""));
+  }
+  const values = Object.values(days);
+  return values.length &&
+    values.length === dates.size &&
+    values.reduce((n, v) => n + v, 0) === total
+    ? days
+    : null;
+}
+
+/** Read only public profile fields and share the signup date with calendar history. */
+async function publicProfile(signal: AbortSignal) {
+  return z
+    .object({
+      created_at: z.iso.datetime(),
+      avatar_url: z.url(),
+      followers: z.number(),
+      following: z.number(),
+    })
+    .parse(await (await read(api + "/users/" + username, signal)).json());
+}
 const pastYears = new Map<number, { count: number; expires: number }>();
 
 /** Sum complete calendar years since signup. Never publish a partial sum as a lifetime total. */
-async function previousYears(signal: AbortSignal, currentYear: number) {
-  if (joined === undefined) {
-    const profile = await (
-      await read(api + "/users/" + username, signal)
-    ).json();
-    const year = new Date(
-      z.iso.datetime().parse(profile.created_at),
-    ).getUTCFullYear();
-    if (year < 2008 || year > currentYear) throw Error("Invalid signup year");
-    joined = year;
-  }
+async function previousYears(
+  signal: AbortSignal,
+  currentYear: number,
+  profile: ReturnType<typeof publicProfile>,
+) {
+  const joined = new Date((await profile).created_at).getUTCFullYear();
+  if (joined < 2008 || joined > currentYear) throw Error("Invalid signup year");
   let sum = 0;
   // Limit bursts and reuse completed years across feed refreshes and retries.
   for (let start = joined; start < currentYear; start += 3) {
@@ -124,7 +176,10 @@ async function previousYears(signal: AbortSignal, currentYear: number) {
       years.map(async (year) => {
         const entry = pastYears.get(year);
         if (entry && entry.expires > Date.now()) return entry.count;
-        const count = await contributions(signal, year);
+        const count = await contributions(
+          AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+          year,
+        );
         pastYears.set(year, { count, expires: Date.now() + 86400000 });
         return count;
       }),
@@ -135,34 +190,54 @@ async function previousYears(signal: AbortSignal, currentYear: number) {
 }
 
 /** Refresh independent metrics in parallel so a failed source does not hide the rest of the feed. */
-async function refresh() {
-  const signal = AbortSignal.timeout(9000);
+export async function getGithubActivity() {
+  const signal = AbortSignal.timeout(15000);
   const year = new Date().getUTCFullYear();
-  const [repos, commit, rolling, current, past] = await Promise.allSettled([
-    repositories(signal),
-    latestCommit(signal),
-    contributions(signal),
-    contributions(signal, year),
-    previousYears(signal, year),
-  ]);
-  const sources = [repos, commit, rolling, current];
+  let calendar: Activity["calendar"] = null;
+  const profile = publicProfile(signal);
+  const [repos, commit, rolling, current, past, user] =
+    await Promise.allSettled([
+      repositories(signal),
+      latestCommit(signal),
+      contributions(signal, undefined, (html, total) => {
+        calendar = calendarDays(html, total);
+      }),
+      contributions(signal, year),
+      previousYears(AbortSignal.timeout(60000), year, profile),
+      profile,
+    ]);
+  const sources = [repos, commit, rolling, current, user];
+  [repos, commit, rolling, current, past, user].forEach((r, i) => {
+    if (r.status === "rejected")
+      console.warn(
+        "GitHub activity",
+        ["repos", "commit", "calendar", "year", "history", "profile"][i],
+        /^GitHub returned \d{3}$/.test(r.reason?.message)
+          ? r.reason.message
+          : "unavailable",
+      );
+  });
   const partial = [...sources, past].some((r) => r.status === "rejected");
-  if (
-    partial &&
-    cached &&
-    !cached.partial &&
-    new Date(cached.fetchedAt).getUTCFullYear() === year
-  )
-    return { ...cached, stale: true };
   if (sources.every((r) => r.status === "rejected")) return null;
   return {
     username,
+    profileUrl: "https://github.com/" + username,
+    avatarUrl: user.status === "fulfilled" ? user.value.avatar_url : null,
+    followers: user.status === "fulfilled" ? user.value.followers : null,
+    following: user.status === "fulfilled" ? user.value.following : null,
     ...(repos.status === "fulfilled"
       ? repos.value
-      : { publicRepositories: null, starsEarned: null, topLanguage: null }),
+      : {
+          publicRepositories: null,
+          forksEarned: null,
+          languages: null,
+          starsEarned: null,
+          topLanguage: null,
+        }),
     ...(commit.status === "fulfilled"
       ? commit.value
       : { lastCommit: null, activeRepo: null }),
+    calendar,
     contributions: rolling.status === "fulfilled" ? rolling.value : null,
     currentYearContributions:
       current.status === "fulfilled" ? current.value : null,
@@ -174,24 +249,4 @@ async function refresh() {
     partial,
     stale: false,
   };
-}
-
-let cached: Activity | null = null;
-let nextRefresh = 0;
-let pending: Promise<Activity | null> | undefined;
-
-/** Share concurrent page loads, cache complete feeds for 15 minutes and back off on upstream failures. */
-export async function getGithubActivity(): Promise<Activity | null> {
-  if (Date.now() < nextRefresh) return cached;
-  return (pending ??= refresh()
-    .then((result) => {
-      cached = result;
-      nextRefresh =
-        Date.now() +
-        (result && !result.partial && !result.stale ? 900000 : 60000);
-      return result;
-    })
-    .finally(() => {
-      pending = undefined;
-    }));
 }

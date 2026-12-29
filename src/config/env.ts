@@ -10,6 +10,12 @@ const settings = z
       .string()
       .regex(/^[a-zA-Z0-9-]{1,39}$/)
       .default("salman9633"),
+    GITHUB_TOKEN: z.string().trim().optional(),
+    GITLAB_USERNAME: z
+      .string()
+      .regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}$/)
+      .default("salmanfaris9633"),
+    GITLAB_TOKEN: z.string().trim().optional(),
     PORT: z.coerce.number().int().min(1).max(65535).default(8800),
     // Render must accept external traffic even if HOST was copied from local .env.
     HOST: z
